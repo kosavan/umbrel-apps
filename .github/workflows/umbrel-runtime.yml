@@ -1,0 +1,29 @@
+name: MASHINA on disposable umbrelOS
+on:
+  push:
+    branches: ['check/mashina-1.23.0']
+permissions: {}
+jobs:
+  install:
+    if: github.repository == 'kosavan/umbrel-apps'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch the public test commit without any credentials
+        run: |
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/kosavan/umbrel-apps.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --check
+      - name: Validate the package and public multi-architecture images
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run lint:apps -- mashina --check-images
+      - name: Prepare browser automation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/umbqa"
+          "$RUNNER_TEMP/umbqa/bin/python" -m pip install -q --only-binary=:all: playwright==1.56.0
+          google-chrome --version
+      - name: Install via Umbrel, sign in through HTTPS, rotate the password and restart
+        run: '"$RUNNER_TEMP/umbqa/bin/python" -B -u umbrel-smoke.py'
