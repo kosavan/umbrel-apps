@@ -52,7 +52,7 @@ def retry(seconds, fn):
                 LAST = ""
                 return result
         except Exception as exc:
-            LAST = type(exc).__name__
+            LAST = str(exc) if isinstance(exc, Failure) else type(exc).__name__
         time.sleep(3)
     raise Failure("timeout " + LAST)
 
@@ -78,10 +78,22 @@ def inside(*args, timeout=60):
 
 def cli(method, app=True, timeout=90):
     values = ["--appId", "mashina"] if app else []
-    raw = inside("umbreld", "client", method, *values, timeout=timeout)
+    # The Node CLI calls process.exit immediately after logging its JSON.
+    # A pipe can truncate large registries. A file on the OS's private tmpfs
+    # makes stdout synchronous and is removed before this invocation exits.
+    raw = inside("sh", "-ec", """
+        umask 077
+        out=$(mktemp /tmp/mashina-qa.XXXXXXXX)
+        trap 'rm -f -- "$out"' EXIT
+        umbreld client "$@" > "$out"
+        cat "$out"
+    """, "qa", method, *values, timeout=timeout)
     if raw in ("", "undefined"):
         return None
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise Failure(f"{method} incomplete JSON at {error.pos} of {len(raw)}") from None
 
 
 def boot():
@@ -107,7 +119,7 @@ def synchronize():
     stage("Synchronizing the reviewed package into Umbrel's disposable official store")
     retry(240, lambda: inside("test", "-d", STORE + "/.git") == "")
     target = STORE + "/mashina"
-    retry(120, lambda: any(repo["apps"] for repo in cli("appStore.registry.query", app=False)))
+    retry(35, lambda: any(repo["apps"] for repo in cli("appStore.registry.query", app=False)))
     stage("Creating a new app directory as the Umbrel store owner")
     inside("test", "!", "-e", target)
     docker("exec", "--user", "1000:1000", NAME, "mkdir", "-p", target + "/data/garage")
