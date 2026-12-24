@@ -1,0 +1,22 @@
+name: Check MASHINA service containers
+on:
+  push:
+    branches: [check/mashina-1.23.0]
+    paths: ['mashina/**','verify-compose.py','.github/workflows/mashina-containers.yml']
+permissions:
+  contents: read
+jobs:
+  compose:
+    if: github.repository == 'kosavan/umbrel-apps'
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: mashina
+      - run: /usr/bin/python3 verify-compose.py
