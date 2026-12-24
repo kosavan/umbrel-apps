@@ -62,7 +62,13 @@ def docker(*args, timeout=60):
     result = subprocess.run(
         ["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout
     )
-    check(result.returncode == 0, "docker-command-failed")
+    if result.returncode:
+        # Only disclose executable names from the test, never CLI arguments or output.
+        cmd = args[2] if args[0] == "exec" else args[0]
+        code = next((x for x in ("permission denied", "not found", "no such file",
+                                "already exists", "read-only", "timed out", "connection refused")
+                     if x in (result.stdout+result.stderr).decode(errors="replace").lower()), "")
+        raise Failure(f"{cmd} exit {result.returncode} {code}")
     return result.stdout.decode().strip()
 
 
@@ -101,17 +107,23 @@ def synchronize():
     stage("Synchronizing the reviewed package into Umbrel's disposable official store")
     retry(240, lambda: inside("test", "-d", STORE + "/.git") == "")
     target = STORE + "/mashina"
+    retry(120, lambda: any(repo["apps"] for repo in cli("appStore.registry.query", app=False)))
+    stage("Creating a new app directory as the Umbrel store owner")
     inside("test", "!", "-e", target)
-    for folder in (target, target + "/data", target + "/data/garage"):
-        inside("install", "-d", "-m", "0755", "-o", "1000", "-g", "1000", folder)
+    docker("exec", "--user", "1000:1000", NAME, "mkdir", "-p", target + "/data/garage")
+    stage("Installing the two public YAML files inside the test OS")
     for name in ("umbrel-app.yml", "docker-compose.yml"):
         source = Path("mashina") / name
         check(source.is_file() and not source.is_symlink(), "invalid-package-source")
         destination = target + "/" + name
-        docker("cp", str(source), NAME + ":" + destination)
-        inside("chown", "1000:1000", destination)
-    registry = cli("appStore.registry.query", app=False)
-    match = [a for repo in registry for a in repo["apps"] if a["id"] == "mashina"]
+        result = subprocess.run(["docker", "exec", "-i", "--user", "1000:1000", NAME, "tee", destination],
+                                input=source.read_bytes(), capture_output=True, timeout=30)
+        check(result.returncode == 0 and result.stdout == source.read_bytes(), "copy-failed")
+    stage("Verifying MASHINA in Umbrel's app registry")
+    def find_app():
+        registry = cli("appStore.registry.query", app=False)
+        return [a for repo in registry for a in repo["apps"] if a["id"] == "mashina"]
+    match = retry(45, find_app)
     check(len(match) == 1 and match[0]["version"] == VERSION, "registry-mismatch")
     check(match[0]["requiresHttps"] and match[0]["compatible"], "manifest-incompatible")
 
